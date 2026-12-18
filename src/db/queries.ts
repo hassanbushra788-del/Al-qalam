@@ -1,5 +1,5 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, isDatabaseConfigured } from './index';
 import {
   auditLogs,
   classes,
@@ -7,7 +7,7 @@ import {
   feeAccounts,
   feePayments,
   students,
-} from './schema.ts';
+} from './schema';
 
 export class AppError extends Error {
   statusCode: number;
@@ -67,6 +67,14 @@ const cleanPhoto = (val: unknown): string => {
 const sanitizeDbError = (context: string, error: unknown): never => {
   if (error instanceof AppError) {
     throw error;
+  }
+
+  if (!isDatabaseConfigured()) {
+    throw new AppError(
+      500,
+      'لم يتم ضبط متغيرات الاتصال بقاعدة البيانات (DATABASE_URL أو SQL_HOST) في إعدادات الخادم.',
+      'DB_NOT_CONFIGURED',
+    );
   }
 
   const pgErr = extractPgError(error);
@@ -166,7 +174,7 @@ export async function getBootstrapData() {
       auditLogs: recentAuditLogs,
     };
   } catch (error) {
-    sanitizeDbError('getBootstrapData', error);
+    return sanitizeDbError('getBootstrapData', error);
   }
 }
 
@@ -251,7 +259,7 @@ export async function updateClass(
 
     return updated;
   } catch (error) {
-    sanitizeDbError('updateClass', error);
+    return sanitizeDbError('updateClass', error);
   }
 }
 
@@ -289,6 +297,23 @@ export async function deleteClass(id: number): Promise<{
     return { deleted: true };
   } catch (error) {
     return sanitizeDbError('deleteClass', error);
+  }
+}
+
+export async function listStudents() {
+  try {
+    return await db.select().from(students).orderBy(desc(students.id));
+  } catch (error) {
+    return sanitizeDbError('listStudents', error);
+  }
+}
+
+export async function getStudentById(id: number) {
+  try {
+    const [student] = await db.select().from(students).where(eq(students.id, id));
+    return student ?? null;
+  } catch (error) {
+    return sanitizeDbError('getStudentById', error);
   }
 }
 
@@ -496,7 +521,7 @@ export async function deleteStudent(id: number) {
 
     return existing;
   } catch (error) {
-    sanitizeDbError('deleteStudent', error);
+    return sanitizeDbError('deleteStudent', error);
   }
 }
 
@@ -541,7 +566,7 @@ export async function upsertRequiredFee(input: {
 
     return account;
   } catch (error) {
-    sanitizeDbError('upsertRequiredFee', error);
+    return sanitizeDbError('upsertRequiredFee', error);
   }
 }
 
@@ -644,7 +669,7 @@ export async function deleteFeePayment(id: number) {
 
     return updated;
   } catch (error) {
-    sanitizeDbError('deleteFeePayment', error);
+    return sanitizeDbError('deleteFeePayment', error);
   }
 }
 
@@ -715,7 +740,7 @@ export async function updateTransportEnrollment(input: {
 
     return updated;
   } catch (error) {
-    sanitizeDbError('updateTransportEnrollment', error);
+    return sanitizeDbError('updateTransportEnrollment', error);
   }
 }
 
@@ -815,7 +840,7 @@ export async function toggleTransportMonthPaid(input: {
 
     return { ok: true };
   } catch (error) {
-    sanitizeDbError('toggleTransportMonthPaid', error);
+    return sanitizeDbError('toggleTransportMonthPaid', error);
   }
 }
 
@@ -898,7 +923,7 @@ export async function deleteExpense(id: number) {
 
     return existing;
   } catch (error) {
-    sanitizeDbError('deleteExpense', error);
+    return sanitizeDbError('deleteExpense', error);
   }
 }
 
@@ -912,7 +937,7 @@ export async function exportFullBackup() {
       data,
     };
   } catch (error) {
-    sanitizeDbError('exportFullBackup', error);
+    return sanitizeDbError('exportFullBackup', error);
   }
 }
 
@@ -1039,6 +1064,6 @@ export async function restoreFullBackup(payload: {
 
     return { ok: true };
   } catch (error) {
-    sanitizeDbError('restoreFullBackup', error);
+    return sanitizeDbError('restoreFullBackup', error);
   }
 }
