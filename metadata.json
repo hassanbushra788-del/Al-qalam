@@ -1,0 +1,6 @@
+{
+  "name": "روضة القلم النموذجية - نظام الإدارة المتكامل",
+  "description": "نظام إلكتروني متكامل لإدارة روضة القلم النموذجية: الطلاب، الفصول، الرسوم، الجدول المالي الموحد، الترحيل، المنصرفات، والتقارير.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
