@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { User } from 'lucide-react';
 
 interface StudentAvatarProps {
@@ -20,6 +20,10 @@ export const StudentAvatar: React.FC<StudentAvatarProps> = ({
   size = 'md',
 }) => {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [photoData]);
 
   if (photoData && !imgError) {
     return (

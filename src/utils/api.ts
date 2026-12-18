@@ -1,18 +1,68 @@
 import type { BootstrapData, ClassRoom, Expense, FeeAccount, FeePayment, Student } from '../types/kindergarten';
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers ?? {}),
-    },
-  });
-
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(payload?.error || 'حدث خطأ غير متوقع في الخادم.');
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options?.headers ?? {}),
+      },
+    });
+  } catch (networkError) {
+    console.error('[API Network Error]', {
+      url,
+      method: options?.method ?? 'GET',
+      error: networkError,
+    });
+    throw new Error(
+      networkError instanceof Error
+        ? `تعذر الاتصال بالخادم: ${networkError.message}`
+        : 'تعذر الاتصال بالخادم. يرجى التحقق من الشبكة والمحاولة مرة أخرى.',
+    );
   }
+
+  const rawText = await res.text().catch(() => '');
+  let payload: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      payload = {};
+    }
+  }
+
+  if (!res.ok) {
+    const serverError = typeof payload.error === 'string' ? payload.error.trim() : '';
+    const serverCode = typeof payload.code === 'string' ? payload.code.trim() : '';
+    const serverDetails = typeof payload.details === 'string' ? payload.details.trim() : '';
+
+    console.error('[API Request Failed]', {
+      url,
+      method: options?.method ?? 'GET',
+      status: res.status,
+      statusText: res.statusText,
+      code: serverCode || undefined,
+      error: serverError || undefined,
+      details: serverDetails || undefined,
+      rawPreview: !serverError && rawText ? rawText.slice(0, 300) : undefined,
+    });
+
+    if (serverError) {
+      const msg =
+        serverDetails && serverDetails !== serverError && !serverError.includes(serverDetails)
+          ? `${serverError} (${serverDetails})`
+          : serverError;
+      throw new Error(msg);
+    }
+
+    const snippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    throw new Error(
+      `فشل الطلب من الخادم (HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''})${snippet ? `: ${snippet}` : ''}`,
+    );
+  }
+
   return payload as T;
 }
 

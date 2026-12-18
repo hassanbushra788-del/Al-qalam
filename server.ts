@@ -3,7 +3,9 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { createPool } from './src/db/index.ts';
 import {
+  AppError,
   createClass,
   createExpense,
   createFeePayment,
@@ -28,7 +30,70 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(express.json({ limit: '12mb' }));
+app.use(express.json({ limit: '25mb' }));
+
+function sendRouteError(res: express.Response, context: string, error: unknown, fallback: string) {
+  if (error instanceof AppError) {
+    console.error(`[API Error] ${context} (${error.statusCode} / ${error.code}):`, error.message, error.details ?? '');
+    res.status(error.statusCode).json({
+      error: error.message,
+      code: error.code,
+      details: error.details,
+    });
+    return;
+  }
+  const message = error instanceof Error ? error.message : fallback;
+  console.error(`[API Error] ${context} (500):`, error);
+  res.status(500).json({
+    error: message || fallback,
+    code: 'INTERNAL_ERROR',
+    details: error instanceof Error ? error.message : String(error),
+  });
+}
+
+function parseOptionalClassId(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') {
+    return null;
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new AppError(400, 'معرف الفصل المحدد غير صالح.', 'INVALID_CLASS_ID');
+  }
+  return parsed;
+}
+
+function validatePhotoData(raw: unknown): string {
+  if (raw === null || raw === undefined || raw === '') {
+    return '';
+  }
+  if (typeof raw !== 'string') {
+    throw new AppError(400, 'صيغة بيانات صورة الطالب غير صالحة.', 'INVALID_PHOTO_TYPE');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > 6 * 1024 * 1024) {
+    throw new AppError(400, 'حجم صورة الطالب كبير جداً. يرجى اختيار صورة أصغر.', 'PHOTO_TOO_LARGE');
+  }
+  const isSafeImage =
+    /^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(trimmed) ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/');
+  if (!isSafeImage) {
+    throw new AppError(400, 'صيغة الصورة غير مدعومة. يرجى اختيار صورة بصيغة JPG أو PNG أو WebP.', 'UNSUPPORTED_PHOTO_FORMAT');
+  }
+  return trimmed;
+}
+
+app.get('/api/health', async (_req, res) => {
+  try {
+    const pool = createPool();
+    await pool.query('SELECT 1');
+    res.json({ ok: true, database: 'connected' });
+  } catch (error) {
+    sendRouteError(res, 'GET /api/health', error, 'تعذر التحقق من اتصال قاعدة البيانات.');
+  }
+});
 
 // Bootstrap endpoint returning synchronized state
 app.get('/api/bootstrap', async (_req, res) => {
@@ -36,9 +101,7 @@ app.get('/api/bootstrap', async (_req, res) => {
     const data = await getBootstrapData();
     res.json(data);
   } catch (error) {
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'تعذر تحميل البيانات',
-    });
+    sendRouteError(res, 'GET /api/bootstrap', error, 'تعذر تحميل البيانات');
   }
 });
 
@@ -120,25 +183,24 @@ app.post('/api/students', async (req, res) => {
       res.status(400).json({ error: 'يرجى إدخال اسم الطالب.' });
       return;
     }
+
+    const parsedClassId = parseOptionalClassId(body.classId);
+    const validatedPhoto = validatePhotoData(body.photoData);
+
     const created = await createStudent({
       fullName: body.fullName,
-      birthDate: body.birthDate,
-      motherName: body.motherName,
-      address: body.address,
-      registrationDate: body.registrationDate,
-      classId:
-        body.classId === null || body.classId === '' || body.classId === undefined
-          ? null
-          : Number(body.classId),
-      teacherName: body.teacherName,
-      notes: body.notes,
-      photoData: body.photoData,
+      birthDate: body.birthDate ?? '',
+      motherName: body.motherName ?? '',
+      address: body.address ?? '',
+      registrationDate: body.registrationDate ?? '',
+      classId: parsedClassId,
+      teacherName: body.teacherName ?? '',
+      notes: body.notes ?? '',
+      photoData: validatedPhoto,
     });
     res.status(201).json({ item: created });
   } catch (error) {
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'تعذر تسجيل الطالب',
-    });
+    sendRouteError(res, 'POST /api/students', error, 'تعذر تسجيل الطالب');
   }
 });
 
@@ -154,14 +216,20 @@ app.put('/api/students/:id', async (req, res) => {
       res.status(400).json({ error: 'اسم الطالب لا يمكن أن يكون فارغاً.' });
       return;
     }
+
     const updated = await updateStudent(id, {
-      ...body,
-      classId:
-        body.classId === undefined
-          ? undefined
-          : body.classId === null || body.classId === ''
-            ? null
-            : Number(body.classId),
+      fullName: body.fullName,
+      birthDate: body.birthDate,
+      motherName: body.motherName,
+      address: body.address,
+      registrationDate: body.registrationDate,
+      classId: body.classId === undefined ? undefined : parseOptionalClassId(body.classId),
+      teacherName: body.teacherName,
+      notes: body.notes,
+      photoData: body.photoData === undefined ? undefined : validatePhotoData(body.photoData),
+      transportEnrolled: body.transportEnrolled,
+      transportTotalFee: body.transportTotalFee,
+      actionHint: typeof body.actionHint === 'string' ? body.actionHint : undefined,
     });
     if (!updated) {
       res.status(404).json({ error: 'الطالب غير موجود.' });
@@ -169,9 +237,7 @@ app.put('/api/students/:id', async (req, res) => {
     }
     res.json({ item: updated });
   } catch (error) {
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'تعذر تحديث بيانات الطالب',
-    });
+    sendRouteError(res, `PUT /api/students/${req.params.id}`, error, 'تعذر تحديث بيانات الطالب');
   }
 });
 
@@ -503,11 +569,58 @@ app.post('/api/restore', async (req, res) => {
     await restoreFullBackup(payload);
     res.json({ ok: true });
   } catch (error) {
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'تعذر استعادة النسخة الاحتياطية',
-    });
+    sendRouteError(res, 'POST /api/restore', error, 'تعذر استعادة النسخة الاحتياطية');
   }
 });
+
+// Ensure unknown /api/* paths return JSON instead of SPA HTML
+app.all('/api/*', (req, res) => {
+  res.status(404).json({
+    error: `نقطة النهاية غير موجودة: ${req.method} ${req.originalUrl}`,
+    code: 'API_NOT_FOUND',
+  });
+});
+
+// Global Express JSON error handler (catches body-parser 413/400 and unexpected middleware errors)
+app.use(
+  (
+    err: unknown,
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const errObj = (err && typeof err === 'object' ? err : {}) as {
+      type?: string;
+      status?: number;
+      statusCode?: number;
+      message?: string;
+    };
+
+    if (errObj.type === 'entity.too.large' || errObj.status === 413) {
+      console.error('[Express PayloadTooLarge]', req.method, req.originalUrl, errObj.message);
+      res.status(413).json({
+        error: 'حجم البيانات المرسلة (أو الصورة) أكبر من الحد المسموح به.',
+        code: 'PAYLOAD_TOO_LARGE',
+      });
+      return;
+    }
+
+    if (errObj.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+      console.error('[Express BadJSON]', req.method, req.originalUrl, errObj.message);
+      res.status(400).json({
+        error: 'صيغة البيانات المرسلة (JSON) غير صالحة.',
+        code: 'INVALID_JSON',
+      });
+      return;
+    }
+
+    sendRouteError(res, `${req.method} ${req.originalUrl}`, err, 'حدث خطأ داخلي في الخادم.');
+  },
+);
 
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';

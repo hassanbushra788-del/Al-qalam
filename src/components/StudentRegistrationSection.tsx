@@ -38,6 +38,7 @@ interface StudentRegistrationSectionProps {
   ) => Promise<void>;
   onDeleteStudent: (student: Student) => void;
   onOpenProfile: (student: Student) => void;
+  onError?: (message: string) => void;
 }
 
 export const StudentRegistrationSection: React.FC<StudentRegistrationSectionProps> = ({
@@ -47,6 +48,7 @@ export const StudentRegistrationSection: React.FC<StudentRegistrationSectionProp
   onUpdateStudent,
   onDeleteStudent,
   onOpenProfile,
+  onError,
 }) => {
   const [editingStudentId, setEditingStudentId] = useState<number | null>(null);
   const [fullName, setFullName] = useState('');
@@ -137,57 +139,73 @@ export const StudentRegistrationSection: React.FC<StudentRegistrationSectionProp
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const compressed = await compressImageFile(file);
-    setPhotoData(compressed);
-    setPhotoMenuOpen(false);
-    e.target.value = '';
+    try {
+      const compressed = await compressImageFile(file);
+      setPhotoData(compressed);
+      setPhotoMenuOpen(false);
+    } catch (error) {
+      console.error('[Student Photo Upload Error]', error);
+      onError?.(error instanceof Error ? error.message : 'تعذر تحميل صورة الطالب.');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim()) return;
+    if (!fullName.trim()) {
+      onError?.('يرجى إدخال اسم الطالب.');
+      return;
+    }
     setSaving(true);
     try {
+      const parsedClassId = classId ? Number(classId) : null;
       if (editingStudentId !== null) {
         await onUpdateStudent(editingStudentId, {
-          fullName,
+          fullName: fullName.trim(),
           birthDate,
           motherName,
           address,
           registrationDate,
-          classId: classId ? Number(classId) : null,
+          classId: parsedClassId,
           teacherName,
           notes,
           photoData,
         });
       } else {
         await onCreateStudent({
-          fullName,
+          fullName: fullName.trim(),
           birthDate,
           motherName,
           address,
           registrationDate,
-          classId: classId ? Number(classId) : null,
+          classId: parsedClassId,
           teacherName,
           notes,
           photoData,
         });
       }
       resetForm();
+    } catch (error) {
+      console.error('[Student Form Submit Error]', error);
     } finally {
       setSaving(false);
     }
   };
 
   const handleConfirmQuickAssign = async (student: Student) => {
-    const targetClassId = assignClassId ? Number(assignClassId) : null;
-    const cls = classes.find((c) => c.id === targetClassId);
-    await onUpdateStudent(student.id, {
-      classId: targetClassId,
-      teacherName: cls ? cls.teacherName : '',
-    });
-    setAssigningStudentId(null);
-    setAssignClassId('');
+    try {
+      const targetClassId = assignClassId ? Number(assignClassId) : null;
+      const cls = classes.find((c) => c.id === targetClassId);
+      await onUpdateStudent(student.id, {
+        classId: targetClassId,
+        teacherName: cls ? cls.teacherName : '',
+      });
+      setAssigningStudentId(null);
+      setAssignClassId('');
+    } catch (error) {
+      console.error('[Quick Class Assign Error]', error);
+    }
   };
 
   return (

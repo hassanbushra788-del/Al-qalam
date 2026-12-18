@@ -9,11 +9,114 @@ import {
   students,
 } from './schema.ts';
 
+export class AppError extends Error {
+  statusCode: number;
+  code: string;
+  details?: string;
+
+  constructor(statusCode: number, message: string, code = 'APP_ERROR', details?: string) {
+    super(message);
+    this.name = 'AppError';
+    this.statusCode = statusCode;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+type PgLikeError = {
+  code?: string;
+  message?: string;
+  detail?: string;
+  constraint?: string;
+  column?: string;
+  table?: string;
+  errno?: number;
+  syscall?: string;
+  cause?: unknown;
+};
+
+function extractPgError(error: unknown): PgLikeError {
+  if (!error || typeof error !== 'object') {
+    return { message: String(error ?? 'Unknown error') };
+  }
+  const err = error as PgLikeError;
+  if (err.cause && typeof err.cause === 'object') {
+    const causeErr = err.cause as PgLikeError;
+    if (causeErr.code || causeErr.detail || causeErr.constraint || causeErr.column) {
+      return {
+        ...causeErr,
+        message: causeErr.message || err.message,
+      };
+    }
+  }
+  return err;
+}
+
+const cleanText = (val: unknown): string => {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val.trim();
+  return String(val).trim();
+};
+
+const cleanPhoto = (val: unknown): string => {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val.trim();
+  return '';
+};
+
 const sanitizeDbError = (context: string, error: unknown): never => {
-  console.error(`[DB Error] ${context}:`, error);
-  throw new Error('حدث خطأ أثناء الاتصال بقاعدة البيانات. يرجى المحاولة مرة أخرى.', {
-    cause: error,
+  if (error instanceof AppError) {
+    throw error;
+  }
+
+  const pgErr = extractPgError(error);
+  const code = pgErr.code || '';
+  const detail = pgErr.detail || '';
+  const constraint = pgErr.constraint || '';
+  const column = pgErr.column || '';
+  const table = pgErr.table || '';
+  const rawMessage = pgErr.message || (error instanceof Error ? error.message : String(error));
+
+  console.error(`[DB Error] ${context}:`, {
+    code,
+    table,
+    column,
+    constraint,
+    detail,
+    message: rawMessage,
   });
+
+  let userMessage = `خطأ في قاعدة البيانات أثناء (${context}): ${rawMessage}`;
+  let statusCode = 500;
+
+  if (code === 'ENOENT' || code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === '57P01') {
+    userMessage = `تعذر الاتصال بقاعدة البيانات (${code}): ${rawMessage}`;
+  } else if (code === '42501') {
+    userMessage = `صلاحيات قاعدة البيانات غير كافية لتنفيذ العملية (${code}): ${rawMessage}`;
+  } else if (code === '23503') {
+    statusCode = 400;
+    userMessage = `مرجع غير صالح في قاعدة البيانات (${constraint || table || code}): ${detail || rawMessage}`;
+  } else if (code === '23502') {
+    statusCode = 400;
+    userMessage = `يوجد حقل مطلوب فارغ في قاعدة البيانات (${column || code}): ${rawMessage}`;
+  } else if (code === '23505') {
+    statusCode = 409;
+    userMessage = `قيمة مكررة تخالف قيد التفرد (${constraint || code}): ${detail || rawMessage}`;
+  } else if (code === '22P02') {
+    statusCode = 400;
+    userMessage = `صيغة أحد الحقول غير متوافقة مع نوع العمود (${code}): ${rawMessage}`;
+  } else if (code === '42P01' || code === '42703') {
+    userMessage = `عدم تطابق في بنية جدول أو عمود قاعدة البيانات (${code}): ${rawMessage}`;
+  }
+
+  throw new AppError(
+    statusCode,
+    userMessage,
+    code || 'DB_ERROR',
+    [table && `table=${table}`, column && `column=${column}`, constraint && `constraint=${constraint}`, detail]
+      .filter(Boolean)
+      .join(' | ') || rawMessage,
+  );
 };
 
 export async function logAudit(params: {
@@ -69,11 +172,20 @@ export async function getBootstrapData() {
 
 export async function createClass(input: { name: string; teacherName: string }) {
   try {
+    const cleanName = cleanText(input.name);
+    const cleanTeacher = cleanText(input.teacherName);
+    if (!cleanName) {
+      throw new AppError(400, 'يرجى إدخال اسم الفصل.', 'VALIDATION_ERROR');
+    }
+    if (!cleanTeacher) {
+      throw new AppError(400, 'يرجى إدخال اسم المدرسة المسؤولة عن الفصل.', 'VALIDATION_ERROR');
+    }
+
     const [created] = await db
       .insert(classes)
       .values({
-        name: input.name.trim(),
-        teacherName: input.teacherName.trim(),
+        name: cleanName,
+        teacherName: cleanTeacher,
       })
       .returning();
 
@@ -87,7 +199,7 @@ export async function createClass(input: { name: string; teacherName: string }) 
 
     return created;
   } catch (error) {
-    sanitizeDbError('createClass', error);
+    return sanitizeDbError('createClass', error);
   }
 }
 
@@ -101,11 +213,20 @@ export async function updateClass(
       return null;
     }
 
+    const cleanName = cleanText(input.name);
+    const cleanTeacher = cleanText(input.teacherName);
+    if (!cleanName) {
+      throw new AppError(400, 'يرجى إدخال اسم الفصل.', 'VALIDATION_ERROR');
+    }
+    if (!cleanTeacher) {
+      throw new AppError(400, 'يرجى إدخال اسم المدرسة المسؤولة.', 'VALIDATION_ERROR');
+    }
+
     const [updated] = await db
       .update(classes)
       .set({
-        name: input.name.trim(),
-        teacherName: input.teacherName.trim(),
+        name: cleanName,
+        teacherName: cleanTeacher,
         updatedAt: new Date(),
       })
       .where(eq(classes.id, id))
@@ -173,34 +294,54 @@ export async function deleteClass(id: number): Promise<{
 
 export async function createStudent(input: {
   fullName: string;
-  birthDate?: string;
-  motherName?: string;
-  address?: string;
-  registrationDate?: string;
+  birthDate?: string | null;
+  motherName?: string | null;
+  address?: string | null;
+  registrationDate?: string | null;
   classId?: number | null;
-  teacherName?: string;
-  notes?: string;
-  photoData?: string;
+  teacherName?: string | null;
+  notes?: string | null;
+  photoData?: string | null;
 }) {
   try {
-    let resolvedTeacher = (input.teacherName ?? '').trim();
-    if (input.classId && !resolvedTeacher) {
+    const fullName = cleanText(input.fullName);
+    if (!fullName) {
+      throw new AppError(400, 'يرجى إدخال اسم الطالب.', 'VALIDATION_ERROR');
+    }
+
+    let resolvedClassId: number | null = null;
+    let resolvedTeacher = cleanText(input.teacherName);
+
+    if (input.classId !== null && input.classId !== undefined) {
+      if (!Number.isInteger(input.classId) || input.classId <= 0) {
+        throw new AppError(400, 'معرف الفصل المحدد غير صالح.', 'VALIDATION_ERROR');
+      }
       const [cls] = await db.select().from(classes).where(eq(classes.id, input.classId));
-      if (cls) resolvedTeacher = cls.teacherName;
+      if (!cls) {
+        throw new AppError(
+          400,
+          'الفصل المحدد غير موجود في قاعدة البيانات. يرجى تحديث الصفحة أو اختيار فصل صالح.',
+          'CLASS_NOT_FOUND',
+        );
+      }
+      resolvedClassId = cls.id;
+      if (!resolvedTeacher) {
+        resolvedTeacher = cls.teacherName;
+      }
     }
 
     const [created] = await db
       .insert(students)
       .values({
-        fullName: input.fullName.trim(),
-        birthDate: (input.birthDate ?? '').trim(),
-        motherName: (input.motherName ?? '').trim(),
-        address: (input.address ?? '').trim(),
-        registrationDate: (input.registrationDate ?? '').trim(),
-        classId: input.classId ?? null,
+        fullName,
+        birthDate: cleanText(input.birthDate),
+        motherName: cleanText(input.motherName),
+        address: cleanText(input.address),
+        registrationDate: cleanText(input.registrationDate),
+        classId: resolvedClassId,
         teacherName: resolvedTeacher,
-        notes: (input.notes ?? '').trim(),
-        photoData: input.photoData ?? '',
+        notes: cleanText(input.notes),
+        photoData: cleanPhoto(input.photoData),
       })
       .returning();
 
@@ -214,22 +355,24 @@ export async function createStudent(input: {
 
     return created;
   } catch (error) {
-    sanitizeDbError('createStudent', error);
+    return sanitizeDbError('createStudent', error);
   }
 }
 
 export async function updateStudent(
   id: number,
   input: {
-    fullName?: string;
-    birthDate?: string;
-    motherName?: string;
-    address?: string;
-    registrationDate?: string;
+    fullName?: string | null;
+    birthDate?: string | null;
+    motherName?: string | null;
+    address?: string | null;
+    registrationDate?: string | null;
     classId?: number | null;
-    teacherName?: string;
-    notes?: string;
-    photoData?: string;
+    teacherName?: string | null;
+    notes?: string | null;
+    photoData?: string | null;
+    transportEnrolled?: boolean;
+    transportTotalFee?: number;
     actionHint?: string;
   },
 ) {
@@ -237,16 +380,34 @@ export async function updateStudent(
     const [existing] = await db.select().from(students).where(eq(students.id, id));
     if (!existing) return null;
 
-    let resolvedClassId = input.classId !== undefined ? input.classId : existing.classId;
+    if (input.fullName !== undefined && !cleanText(input.fullName)) {
+      throw new AppError(400, 'اسم الطالب لا يمكن أن يكون فارغاً.', 'VALIDATION_ERROR');
+    }
+
+    let resolvedClassId = existing.classId;
     let resolvedTeacher =
-      input.teacherName !== undefined ? input.teacherName.trim() : existing.teacherName;
+      input.teacherName !== undefined ? cleanText(input.teacherName) : existing.teacherName;
 
     if (input.classId !== undefined) {
       if (input.classId === null) {
-        if (input.teacherName === undefined) resolvedTeacher = '';
+        resolvedClassId = null;
+        if (input.teacherName === undefined) {
+          resolvedTeacher = '';
+        }
       } else {
+        if (!Number.isInteger(input.classId) || input.classId <= 0) {
+          throw new AppError(400, 'معرف الفصل المحدد غير صالح.', 'VALIDATION_ERROR');
+        }
         const [cls] = await db.select().from(classes).where(eq(classes.id, input.classId));
-        if (cls && input.teacherName === undefined) {
+        if (!cls) {
+          throw new AppError(
+            400,
+            'الفصل المحدد غير موجود في قاعدة البيانات. يرجى اختيار فصل صالح.',
+            'CLASS_NOT_FOUND',
+          );
+        }
+        resolvedClassId = cls.id;
+        if (input.teacherName === undefined) {
           resolvedTeacher = cls.teacherName;
         }
       }
@@ -255,19 +416,27 @@ export async function updateStudent(
     const [updated] = await db
       .update(students)
       .set({
-        fullName: input.fullName !== undefined ? input.fullName.trim() : existing.fullName,
-        birthDate: input.birthDate !== undefined ? input.birthDate.trim() : existing.birthDate,
+        fullName: input.fullName !== undefined ? cleanText(input.fullName) : existing.fullName,
+        birthDate: input.birthDate !== undefined ? cleanText(input.birthDate) : existing.birthDate,
         motherName:
-          input.motherName !== undefined ? input.motherName.trim() : existing.motherName,
-        address: input.address !== undefined ? input.address.trim() : existing.address,
+          input.motherName !== undefined ? cleanText(input.motherName) : existing.motherName,
+        address: input.address !== undefined ? cleanText(input.address) : existing.address,
         registrationDate:
           input.registrationDate !== undefined
-            ? input.registrationDate.trim()
+            ? cleanText(input.registrationDate)
             : existing.registrationDate,
         classId: resolvedClassId,
         teacherName: resolvedTeacher,
-        notes: input.notes !== undefined ? input.notes.trim() : existing.notes,
-        photoData: input.photoData !== undefined ? input.photoData : existing.photoData,
+        notes: input.notes !== undefined ? cleanText(input.notes) : existing.notes,
+        photoData: input.photoData !== undefined ? cleanPhoto(input.photoData) : existing.photoData,
+        transportEnrolled:
+          input.transportEnrolled !== undefined
+            ? Boolean(input.transportEnrolled)
+            : existing.transportEnrolled,
+        transportTotalFee:
+          input.transportTotalFee !== undefined && Number.isFinite(Number(input.transportTotalFee))
+            ? Math.max(0, Number(input.transportTotalFee))
+            : existing.transportTotalFee,
         updatedAt: new Date(),
       })
       .where(eq(students.id, id))
@@ -292,7 +461,7 @@ export async function updateStudent(
 
     return updated;
   } catch (error) {
-    sanitizeDbError('updateStudent', error);
+    return sanitizeDbError('updateStudent', error);
   }
 }
 
@@ -399,7 +568,7 @@ export async function createFeePayment(input: {
         installmentNo: input.installmentNo,
         amount: input.amount,
         paymentDate: input.paymentDate,
-        notes: (input.notes ?? '').trim(),
+        notes: cleanText(input.notes),
       })
       .returning();
 
@@ -413,7 +582,7 @@ export async function createFeePayment(input: {
 
     return payment;
   } catch (error) {
-    sanitizeDbError('createFeePayment', error);
+    return sanitizeDbError('createFeePayment', error);
   }
 }
 
@@ -430,7 +599,7 @@ export async function updateFeePayment(
       .set({
         amount: input.amount,
         paymentDate: input.paymentDate,
-        notes: input.notes !== undefined ? input.notes.trim() : existing.notes,
+        notes: input.notes !== undefined ? cleanText(input.notes) : existing.notes,
         updatedAt: new Date(),
       })
       .where(eq(feePayments.id, id))
@@ -446,7 +615,7 @@ export async function updateFeePayment(
 
     return updated;
   } catch (error) {
-    sanitizeDbError('updateFeePayment', error);
+    return sanitizeDbError('updateFeePayment', error);
   }
 }
 
@@ -659,7 +828,7 @@ export async function createExpense(input: {
     const [created] = await db
       .insert(expenses)
       .values({
-        description: input.description.trim(),
+        description: cleanText(input.description),
         amount: input.amount,
         expenseDate: input.expenseDate,
       })
@@ -675,7 +844,7 @@ export async function createExpense(input: {
 
     return created;
   } catch (error) {
-    sanitizeDbError('createExpense', error);
+    return sanitizeDbError('createExpense', error);
   }
 }
 
@@ -690,7 +859,7 @@ export async function updateExpense(
     const [updated] = await db
       .update(expenses)
       .set({
-        description: input.description.trim(),
+        description: cleanText(input.description),
         amount: input.amount,
         expenseDate: input.expenseDate,
         updatedAt: new Date(),
@@ -708,7 +877,7 @@ export async function updateExpense(
 
     return updated;
   } catch (error) {
-    sanitizeDbError('updateExpense', error);
+    return sanitizeDbError('updateExpense', error);
   }
 }
 

@@ -172,6 +172,7 @@ export default function App() {
       pushToast('success', `تم تسجيل الطالب "${res.item.fullName}" بنجاح.`);
       return res.item;
     } catch (error) {
+      console.error('[handleCreateStudent Error]', error);
       pushToast('error', error instanceof Error ? error.message : 'تعذر تسجيل الطالب.');
       throw error;
     }
@@ -191,6 +192,7 @@ export default function App() {
           : 'تم تحديث بيانات الطالب بنجاح.',
       );
     } catch (error) {
+      console.error('[handleUpdateStudent Error]', error);
       pushToast('error', error instanceof Error ? error.message : 'تعذر تحديث بيانات الطالب.');
       throw error;
     }
@@ -586,6 +588,7 @@ export default function App() {
                   onUpdateStudent={handleUpdateStudent}
                   onDeleteStudent={handleDeleteStudent}
                   onOpenProfile={(s) => setProfileStudentId(s.id)}
+                  onError={(msg) => pushToast('error', msg)}
                 />
               )}
 
@@ -698,6 +701,7 @@ export default function App() {
           setProfileStudentId(null);
           navigateTo('fees');
         }}
+        onError={(msg) => pushToast('error', msg)}
       />
 
       {/* Confirmation Dialog */}

@@ -3,6 +3,7 @@
   "appId": "1:619891744015:web:ba45e59064be0cd544f27a",
   "apiKey": "AIzaSyCW612esSoZWYylb9oKIsBuh2DFb4zCb6E",
   "authDomain": "iron-epsilon-fq7xb.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-0a0f1fd9-1e7a-4947-905a-534dbcc09395",
   "storageBucket": "iron-epsilon-fq7xb.firebasestorage.app",
   "messagingSenderId": "619891744015",
   "measurementId": "",

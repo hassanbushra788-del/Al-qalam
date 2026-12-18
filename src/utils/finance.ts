@@ -210,25 +210,57 @@ export function getDashboardMetrics(data: BootstrapData) {
 
 export function compressImageFile(file: File, maxSize = 420): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (!file) {
+      reject(new Error('لم يتم اختيار أي ملف صورة.'));
+      return;
+    }
+    const isImageMime = file.type ? file.type.startsWith('image/') : true;
+    if (!isImageMime) {
+      reject(new Error('الملف المختار ليس صورة صالحة. يرجى اختيار صورة JPG أو PNG أو WebP.'));
+      return;
+    }
+
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة.'));
+    reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة من الجهاز.'));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error('ملف الصورة غير مدعوم.'));
+      img.onerror = () =>
+        reject(new Error('صيغة الصورة غير مدعومة في المتصفح. يرجى اختيار صورة بصيغة JPG أو PNG.'));
       img.onload = () => {
-        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('تعذر معالجة الصورة.'));
-          return;
+        try {
+          const naturalW = img.naturalWidth || img.width || maxSize;
+          const naturalH = img.naturalHeight || img.height || maxSize;
+          const scale = Math.min(1, maxSize / Math.max(naturalW, naturalH));
+          const width = Math.max(1, Math.round(naturalW * scale));
+          const height = Math.max(1, Math.round(naturalH * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('تعذر معالجة الصورة في المتصفح.'));
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+
+          let quality = 0.82;
+          let output = canvas.toDataURL('image/jpeg', quality);
+          while (output.length > 450_000 && quality > 0.45) {
+            quality -= 0.1;
+            output = canvas.toDataURL('image/jpeg', quality);
+          }
+          resolve(output);
+        } catch (err) {
+          reject(
+            new Error(
+              err instanceof Error
+                ? `تعذر ضغط الصورة: ${err.message}`
+                : 'حدث خطأ أثناء تجهيز صورة الطالب.',
+            ),
+          );
         }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
       };
       img.src = String(reader.result);
     };

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -32,6 +32,7 @@ interface StudentProfileModalProps {
   onDeleteStudent: (student: Student) => void;
   onPrintReport: (reportType: 'student_file' | 'student_fees', studentId: number) => void;
   onNavigateToFee: (studentId: number) => void;
+  onError?: (message: string) => void;
 }
 
 export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
@@ -44,11 +45,16 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
   onDeleteStudent,
   onPrintReport,
   onNavigateToFee,
+  onError,
 }) => {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setEditing(false);
+  }, [student?.id]);
 
   const [form, setForm] = useState({
     fullName: '',
@@ -108,30 +114,42 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
         photoData: form.photoData,
       });
       setEditing(false);
+    } catch (error) {
+      console.error('[Student Profile Edit Error]', error);
     } finally {
       setSaving(false);
     }
   };
 
   const handleQuickClassChange = async (newClassIdStr: string) => {
-    const newClassId = newClassIdStr ? Number(newClassIdStr) : null;
-    const cls = classes.find((c) => c.id === newClassId);
-    await onUpdateStudent(student.id, {
-      classId: newClassId,
-      teacherName: cls ? cls.teacherName : '',
-    });
+    try {
+      const newClassId = newClassIdStr ? Number(newClassIdStr) : null;
+      const cls = classes.find((c) => c.id === newClassId);
+      await onUpdateStudent(student.id, {
+        classId: newClassId,
+        teacherName: cls ? cls.teacherName : '',
+      });
+    } catch (error) {
+      console.error('[Student Quick Class Change Error]', error);
+    }
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const dataUrl = await compressImageFile(file);
-    if (editing) {
-      setForm((prev) => ({ ...prev, photoData: dataUrl }));
-    } else {
-      await onUpdateStudent(student.id, { photoData: dataUrl });
+    try {
+      const dataUrl = await compressImageFile(file);
+      if (editing) {
+        setForm((prev) => ({ ...prev, photoData: dataUrl }));
+      } else {
+        await onUpdateStudent(student.id, { photoData: dataUrl });
+      }
+    } catch (error) {
+      console.error('[Student Profile Photo Error]', error);
+      onError?.(error instanceof Error ? error.message : 'تعذر تحميل صورة الطالب.');
+    } finally {
+      e.target.value = '';
     }
-    e.target.value = '';
   };
 
   const missingFields = [
@@ -592,10 +610,14 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
         open={cameraOpen}
         onClose={() => setCameraOpen(false)}
         onCapture={async (dataUrl) => {
-          if (editing) {
-            setForm((p) => ({ ...p, photoData: dataUrl }));
-          } else {
-            await onUpdateStudent(student.id, { photoData: dataUrl });
+          try {
+            if (editing) {
+              setForm((p) => ({ ...p, photoData: dataUrl }));
+            } else {
+              await onUpdateStudent(student.id, { photoData: dataUrl });
+            }
+          } catch (error) {
+            console.error('[Student Profile Camera Error]', error);
           }
         }}
       />
